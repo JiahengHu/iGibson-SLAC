@@ -1706,8 +1706,19 @@ class MeshRenderer(object):
             # Continue if instance has no visual objects
             if not buf_idxs:
                 continue
-            self.trans_data[buf_idxs] = np.array(instance.poses_trans)
-            self.rot_data[buf_idxs] = np.array(instance.poses_rot)
+
+            if len(buf_idxs) == len(instance.poses_trans):
+                self.trans_data[buf_idxs] = np.array(instance.poses_trans)
+                self.rot_data[buf_idxs] = np.array(instance.poses_rot)
+            else:
+                # We have to assign them based on the obj ids
+                buf_cur_idx = 0
+                for i, obj in enumerate(instance.objects):
+                    n_vis_obj = len(obj.VAO_ids)
+                    obj_buf_idxs = buf_idxs[buf_cur_idx:buf_cur_idx+n_vis_obj]
+                    self.trans_data[obj_buf_idxs] = instance.poses_trans[i]
+                    self.rot_data[obj_buf_idxs] = instance.poses_rot[i]
+                    buf_cur_idx += n_vis_obj
 
         if need_flow_info:
             # this part could be expensive
@@ -1764,8 +1775,8 @@ class MeshRenderer(object):
         xx = xx.flatten()
         yy = yy.flatten()
 
-        x_samples = (np.tan(xx) / np.cos(yy) * self.height // 2 + self.height // 2).astype(np.int)
-        y_samples = (np.tan(yy) * self.height // 2 + self.height // 2).astype(np.int)
+        x_samples = (np.tan(xx) / np.cos(yy) * self.height // 2 + self.height // 2).astype(int)
+        y_samples = (np.tan(yy) * self.height // 2 + self.height // 2).astype(int)
 
         self.x_samples = x_samples.flatten()
         self.y_samples = y_samples.flatten()

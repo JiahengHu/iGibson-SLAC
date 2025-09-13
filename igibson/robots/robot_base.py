@@ -210,6 +210,13 @@ class BaseRobot(StatefulObject):
         self.reset()
         self.keep_still()
 
+        # Create a dictionary from link idx to link name
+        links_list = self.links
+        link_idx_to_name = {}
+        for key in links_list.keys():
+            link_idx_to_name[links_list[key].link_id] = key
+        self.link_idx_to_name = link_idx_to_name
+
         # Return the body IDs
         return body_ids
 
@@ -1706,3 +1713,10 @@ class VirtualPlanarJoint(object):
 
     def _reset_stored_reset(self):
         self._stored_reset = [None] * len(self._joints)
+
+    def get_joint_info(self):
+        bodyA = self.get_body_ids()[0]
+        joint_num = p.getNumJoints(bodyA)
+        for joint in range(joint_num):
+            joint_info = p.getJointInfo(bodyA, joint)
+            print(joint_info)

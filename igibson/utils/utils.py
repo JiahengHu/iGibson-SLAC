@@ -13,6 +13,31 @@ from transforms3d import quaternions
 
 from igibson.utils.constants import CoordinateSystem
 
+import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D  # This import registers the 3D projection
+
+def visualize_point_cloud(pc):
+    """
+    Visualize a 3D point cloud using matplotlib
+    :param pc: Nx3 numpy array of 3D points
+    """
+    # Create a matplotlib figure and a 3D subplot
+    fig = plt.figure()
+    ax = fig.add_subplot(111, projection='3d')
+
+    # Scatter plot of the point cloud
+    ax.scatter(pc[:, 0], pc[:, 1], pc[:, 2], s=1, c='b', marker='o')
+
+    # Set plot title and axis labels
+    ax.set_title('3D Point Cloud Visualization')
+    ax.set_xlabel('X')
+    ax.set_ylabel('Y')
+    ax.set_zlabel('Z')
+
+    # Display the plot
+    plt.show()
+
+
 # File I/O related
 
 

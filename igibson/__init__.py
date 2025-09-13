@@ -100,7 +100,8 @@ _PARSED_VERSION = packaging.version.Version(__version__)
 # Backwards compatible up to this version:
 MIN_ASSETS_VERSION_INCL = "2.0.6"
 # Compatible with releases for same major/minor/patch:
-MAX_ASSETS_VERSION_EXCL = "%d.%d.%d" % (_PARSED_VERSION.major, _PARSED_VERSION.minor, _PARSED_VERSION.micro + 1)
+# MAX_ASSETS_VERSION_EXCL = "%d.%d.%d" % (_PARSED_VERSION.major, _PARSED_VERSION.minor, _PARSED_VERSION.micro + 1)
+MAX_ASSETS_VERSION_EXCL = "2.2.3"
 if os.path.exists(assets_path):
     _assets_version = get_version(assets_path)
     assert (

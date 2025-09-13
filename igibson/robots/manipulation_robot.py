@@ -38,7 +38,7 @@ ARTICULATED_ASSIST_FRACTION = 0.7
 MIN_ASSIST_FORCE = 0
 MAX_ASSIST_FORCE = 500
 ASSIST_FORCE = MIN_ASSIST_FORCE + (MAX_ASSIST_FORCE - MIN_ASSIST_FORCE) * ASSIST_FRACTION
-CONSTRAINT_VIOLATION_THRESHOLD = 0.1
+CONSTRAINT_VIOLATION_THRESHOLD = 1.0 # 0.1
 ASSIST_ACTIVATION_THRESHOLD = 0.5
 RELEASE_WINDOW = 1 / 30.0  # release window in seconds
 GraspingPoint = namedtuple("GraspingPoint", ["link_name", "position"])  # link_name (str), position (x,y,z tuple)
@@ -86,7 +86,7 @@ class ManipulationRobot(BaseRobot):
                 values specified, but setting these individual kwargs will override them
     """
 
-    def __init__(self, grasping_mode="physical", self_collision=True, **kwargs):
+    def __init__(self, grasping_mode="physical", self_collision=True, AUTO_GRASP=False, **kwargs):
         """
         :param grasping_mode: None or str, One of {"physical", "assisted", "sticky"}.
             If "physical", no assistive grasping will be applied (relies on contact friction + finger force).
@@ -109,6 +109,10 @@ class ManipulationRobot(BaseRobot):
         self._ag_obj_cid_params = {arm: {} for arm in self.arm_names}
         self._ag_freeze_gripper = {arm: None for arm in self.arm_names}
         self._ag_release_counter = {arm: None for arm in self.arm_names}
+
+        # For grasp filtering
+        self.tracking_obj = None
+        self.auto_grasp = AUTO_GRASP
 
         # Call super() method
         super().__init__(self_collision=self_collision, **kwargs)
@@ -345,9 +349,19 @@ class ManipulationRobot(BaseRobot):
             for link in self.finger_links[arm]
             for res in p.getContactPoints(bodyA=link.body_id, linkIndexA=link.link_id)
         ]
+
+        if self.tracking_obj is not None:
+            tracking_ids = []
+            for obj in self.tracking_obj:
+                tracking_ids += obj.get_body_ids()
+
         for con_res in con_results:
             # Only add this contact if it's not a robot self-collision
             if con_res.bodyUniqueIdB not in self.get_body_ids():
+                # Perform filtering
+                if self.tracking_obj is not None and con_res.bodyUniqueIdB not in tracking_ids:
+                    continue
+
                 # Add to contact data
                 obj_con_info = (con_res.bodyUniqueIdB, con_res.linkIndexB)
                 contact_data.add((*obj_con_info, con_res.positionOnA) if return_contact_positions else obj_con_info)
@@ -379,6 +393,15 @@ class ManipulationRobot(BaseRobot):
                 p.resetBasePositionAndOrientation(self._ag_obj_in_hand[arm], new_pos, new_orn)
 
     def _deploy_control(self, control, control_type):
+        # Todo: Added to make grasping easier
+        if self.auto_grasp:
+            assert len(self.arm_names) == 1, "Only one arm is supported for now"
+            arm = self.arm_names[0]
+            # if self._ag_obj_in_hand[arm] is None:
+            if True:
+                joint_idxes = self.gripper_control_idx[arm]
+                control[joint_idxes] = self.joint_lower_limits[joint_idxes]
+
         # First run assisted grasping
         if self.grasping_mode != "physical":
             self._handle_assisted_grasping(control, control_type)
@@ -763,7 +786,9 @@ class ManipulationRobot(BaseRobot):
 
         # Make sure at least two fingers are in contact with this object
         robot_contacts = robot_contact_links[(ag_bid, ag_link)]
-        touching_at_least_two_fingers = len(set(self.finger_link_ids[arm]).intersection(robot_contacts)) >= 2
+        # touching_at_least_two_fingers = len(set(self.finger_link_ids[arm]).intersection(robot_contacts)) >= 2
+        # Todo: Modified to make grasping easier
+        touching_at_least_two_fingers = len(set(self.finger_link_ids[arm]).intersection(robot_contacts)) >= 1
 
         # Return None if object cannot be assisted grasped or not touching at least two fingers
         if (not self.simulator.can_assisted_grasp(ag_bid, ag_link)) or (not touching_at_least_two_fingers):

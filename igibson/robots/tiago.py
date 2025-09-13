@@ -12,18 +12,22 @@ from igibson.robots.robot_base import VirtualJoint, VirtualPlanarJoint
 from igibson.utils.constants import SemanticClass
 from igibson.utils.python_utils import assert_valid_key
 
+# The Tiago motion is controlled through a constraint that moves the base link
+# The following parameters control the movement of the base link
+# The linear velocity is clamped to 0.05 m/frame; the angular velocity is clamped to 0.02 rad/frame; the force is 200
+
 BODY_LINEAR_VELOCITY = 0.05  # linear velocity thresholds in meters/frame
-BODY_ANGULAR_VELOCITY = 0.05  # angular velocity thresholds in radians/frame
+BODY_ANGULAR_VELOCITY = 0.02 # 0.05  # angular velocity thresholds in radians/frame
 
 # Body parameters
-BODY_MOVING_FORCE = 500
+BODY_MOVING_FORCE = 200 # 200 # 500
 BODY_HEIGHT_RANGE = [0.15, 0.3]
 
 DEFAULT_ARM_POSES = {
     "vertical",
     "diagonal15",
     "diagonal30",
-    "diagonal45",
+    "table",
     "horizontal",
 }
 
@@ -58,7 +62,7 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
         :param rigid_trunk: bool, if True, will prevent the trunk from moving during execution.
         :param default_trunk_offset: float, sets the default height of the robot's trunk
         :param default_arm_pose: Default pose for the robot arm. Should be one of {"vertical", "diagonal15",
-            "diagonal30", "diagonal45", "horizontal"}
+            "diagonal30", "table", "horizontal"}
         :param **kwargs: see ManipulationRobot, TwoWheelRobot, ActiveCameraRobot
         """
         # Store args
@@ -114,7 +118,7 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
         pos = np.zeros(self.n_joints)
         # pos[self.base_control_idx] = 0.0
         pos[self.trunk_control_idx] = 0.02 + self.default_trunk_offset
-        pos[self.camera_control_idx] = np.array([-1.0, 0.0])
+        pos[self.camera_control_idx] = np.array([-0.15, -0.15]) # todo
         for arm in self.arm_names:
             pos[self.gripper_control_idx[arm]] = np.array([0.05, 0.05])  # open gripper
 
@@ -134,15 +138,24 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
                     # [-1.06595, -0.22184, 1.53448, 1.46076, -0.84995, 1.36904, 1.90996]
                     [0.22, 0.48, 1.52, 1.76, 0.04, -0.49, 0]
                 )
-            elif self.default_arm_pose == "diagonal45":
-                pos[self.arm_control_idx[arm]] = np.array(
-                    # [-1.11479, -0.0685, 1.5696, 1.37304, -0.74273, 1.3983, 1.79618]
-                    [0.22, 0.48, 1.52, 1.76, 0.04, -0.49, 0]
-                )
+            elif self.default_arm_pose == "table":
+                # This is used by the table task
+                if arm == "left":
+                    pos[self.arm_control_idx[arm]] = np.array(
+                        # [0.59, 0.02, 2.13, 1.90, 2.09, -0.75, -0.95] # previous
+                        [0.60, -0.03, 2.03, 1.84, 1.78, -0.54, -0.39]
+                    )
+                else:
+                    assert arm == "right"
+                    pos[self.arm_control_idx[arm]] = np.array(
+                        # [0.56, 0.19, 1.62, 1.76, -0.18, -0.52, 0.01] # previous, okayish
+                        [0.83, 0.10, 1.58, 1.25, -1.57, 0.61, -1.58]
+                    )
             elif self.default_arm_pose == "horizontal":
                 pos[self.arm_control_idx[arm]] = np.array(
                     # [-1.43016, 0.20965, 1.86816, 1.77576, -0.27289, 1.31715, 2.01226]
                     [0.22, 0.48, 1.52, 1.76, 0.04, -0.49, 0]
+                    # [0.43, -0.81, 1.60, 1.78, 1.34, -0.49, 1.15]
                 )
             else:
                 raise ValueError("Unknown default arm pose: {}".format(self.default_arm_pose))
@@ -185,7 +198,8 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
                     rollingFriction=WHEEL_FRICTION,
                 )
 
-        self.tuck()
+        # self.tuck()
+        self.untuck()
 
         return ids
 
@@ -201,8 +215,8 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
                 child_link=self.base_link,
                 command_callback=self.base_command_position,
                 reset_callback=self.base_reset_position,
-                lower_limits=[None, None, None, None, None, None],
-                upper_limits=[None, None, None, None, None, None],
+                lower_limits=[-BODY_LINEAR_VELOCITY] * 3 + [-BODY_ANGULAR_VELOCITY] * 3, # otherwise this number will be scaled by 1000...
+                upper_limits=[BODY_LINEAR_VELOCITY] * 3 + [BODY_ANGULAR_VELOCITY] * 3,
             ).get_joints()
         )
         return virtual_joints
@@ -233,6 +247,8 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
         """
         Updates Tiago to new position and rotation, via constraints.
         :param action: numpy array of actions.
+        This function cut the velocity if it exceed the max (should only happen if both x and y are very large)
+            the action is passed in by the controller, the first three dimension is the x,y,z velocity, the last three controls the orientation
         """
         # Compute the target world position from the delta position.
         vel_norm = np.linalg.norm(action[:3])
@@ -284,7 +300,8 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
     def reset(self):
         # Move the constraint for each part to the default position.
         super().reset()
-        self.tuck()
+        # self.tuck()
+        self.untuck()
         self.set_position_orientation(*self.get_position_orientation())
 
     def _actions_to_control(self, action):
@@ -340,16 +357,16 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
         dic = {
             "name": "JointController",
             "control_freq": self.control_freq,
-            "control_limits": self.control_limits,
+            "control_limits": self.control_limits, # This is -1000 for the virtual joint unfortunately
             "use_delta_commands": False,
             "motor_type": "position",
             "compute_delta_in_quat_space": [(3, 4, 5)],
             "joint_idx": self.base_control_idx,
-            "command_input_limits": (
-                np.array([-BODY_LINEAR_VELOCITY] * 3 + [-BODY_ANGULAR_VELOCITY] * 3),
-                np.array([BODY_LINEAR_VELOCITY] * 3 + [BODY_ANGULAR_VELOCITY] * 3),
-            ),
-            "command_output_limits": None,
+            # "command_input_limits": (
+            #     np.array([-BODY_LINEAR_VELOCITY] * 3 + [-BODY_ANGULAR_VELOCITY] * 3),
+            #     np.array([BODY_LINEAR_VELOCITY] * 3 + [BODY_ANGULAR_VELOCITY] * 3),
+            # ),
+            "command_output_limits": "default",
         }
         return dic
 
@@ -367,7 +384,7 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
             cfg["arm_{}".format(arm)]["InverseKinematicsController"]["joint_idx"] = np.concatenate(
                 [self.trunk_control_idx, self.arm_control_idx[arm]]
             )
-            # TODO: is this not assigning the trunk to both arms?
+            # From previous commits: is this not assigning the trunk to both arms?
 
             # If using rigid trunk, we also clamp its limits
             if self.rigid_trunk:
@@ -528,7 +545,8 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
 
     @property
     def model_file(self):
-        return os.path.join(igibson.assets_path, "models/tiago/tiago_dual_omnidirectional_stanford.urdf")
+        # return os.path.join(igibson.assets_path, "models/tiago/tiago_dual_omnidirectional_stanford.urdf")
+        return os.path.join(igibson.assets_path, "models/tiago/tiago_dual_omnidirectional_softarm.urdf")
 
     def dump_config(self):
         """Dump robot config"""
@@ -541,3 +559,21 @@ class Tiago(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
             }
         )
         return dump
+
+    def enable_ft_sensor(self):
+        body_id = self.get_body_ids()[0]
+        ft_left_id = 36
+        ft_right_id = 52
+        assert p.getJointInfo(body_id, ft_left_id)[1] == b"wrist_left_ft_joint"
+        assert p.getJointInfo(body_id, ft_right_id)[1] == b"wrist_right_ft_joint"
+        p.enableJointForceTorqueSensor(body_id, ft_left_id)
+        p.enableJointForceTorqueSensor(body_id, ft_right_id)
+
+    def get_ft_sensor_reading(self):
+        body_id = self.get_body_ids()[0]
+        ft_left_id = 36
+        ft_right_id = 52
+        right_reading = p.getJointState(body_id, ft_right_id)[2]
+        left_reading = p.getJointState(body_id, ft_left_id)[2]
+        return left_reading, right_reading
+

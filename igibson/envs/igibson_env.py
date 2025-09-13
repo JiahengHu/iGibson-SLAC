@@ -5,6 +5,7 @@ import time
 from collections import OrderedDict
 
 import gym
+import matplotlib.pyplot as plt
 import numpy as np
 import pybullet as p
 from transforms3d.euler import euler2quat
@@ -21,8 +22,9 @@ from igibson.tasks.dynamic_nav_random_task import DynamicNavRandomTask
 from igibson.tasks.interactive_nav_random_task import InteractiveNavRandomTask
 from igibson.tasks.point_nav_fixed_task import PointNavFixedTask
 from igibson.tasks.point_nav_random_task import PointNavRandomTask
-from igibson.tasks.reaching_random_task import ReachingRandomTask
 from igibson.tasks.room_rearrangement_task import RoomRearrangementTask
+from igibson.tasks.wiping_task import WipeTask
+from igibson.tasks.downstream_wiping_task import DSWipeTask
 from igibson.utils.constants import MAX_CLASS_COUNT, MAX_INSTANCE_COUNT
 from igibson.utils.utils import quatToXYZW
 
@@ -46,6 +48,7 @@ class iGibsonEnv(BaseEnv):
         device_idx=0,
         automatic_reset=False,
         use_pb_gui=False,
+        print_reward=False
     ):
         """
         :param config_file: config_file path
@@ -71,6 +74,7 @@ class iGibsonEnv(BaseEnv):
             use_pb_gui=use_pb_gui,
         )
         self.automatic_reset = automatic_reset
+        self.print_reward = print_reward
 
     def load_task_setup(self):
         """
@@ -108,6 +112,22 @@ class iGibsonEnv(BaseEnv):
             self.task = ReachingRandomTask(self)
         elif self.config["task"] == "room_rearrangement":
             self.task = RoomRearrangementTask(self)
+        elif self.config["task"] == "factored_reaching_random":
+            self.task = FactoredReachingRandomTask(self)
+        elif self.config["task"] == "multistep_reaching_random":
+            self.task = MultistepReachingRandomTask(self)
+        elif self.config["task"] == "factored_multistep_reaching_random":
+            self.task = FactoredMultistepReachingRandomTask(self)
+        elif self.config["task"] == "skill":
+            self.task = SkillTask(self)
+        elif self.config["task"] == "door_open":
+            self.task = DoorOpenTask(self)
+        elif self.config["task"] == "wiping":
+            self.task = WipeTask(self)
+        elif self.config["task"] == "ds_wiping":
+            self.task = DSWipeTask(self, self.config["task_type"])
+        elif self.config["task"] == "table":
+            self.task = TableTask(self)
         else:
             try:
                 import bddl
@@ -132,6 +152,14 @@ class iGibsonEnv(BaseEnv):
         """
         return gym.spaces.Box(low=low, high=high, shape=shape, dtype=np.float32)
 
+    # When we only have task reward, we can change the observation space to be a box
+    def load_simple_observation_space(self):
+        self.observation_space = self.build_obs_space(
+                shape=(self.task.task_obs_dim,), low=-np.inf, high=np.inf
+            )
+        self.sensors = OrderedDict()
+
+
     def load_observation_space(self):
         """
         Load observation space.
@@ -143,6 +171,11 @@ class iGibsonEnv(BaseEnv):
         sensors = OrderedDict()
         vision_modalities = []
         scan_modalities = []
+        self.box_obs = False
+        if len(self.output) == 1 and self.output[0] == "task_obs":
+            self.box_obs = True
+            self.load_simple_observation_space()
+            return
 
         if "task_obs" in self.output:
             observation_space["task_obs"] = self.build_obs_space(
@@ -272,6 +305,9 @@ class iGibsonEnv(BaseEnv):
 
         :return: observation as a dictionary
         """
+        if self.box_obs:
+            return  self.task.get_task_obs(self)
+
         state = OrderedDict()
         if "task_obs" in self.output:
             state["task_obs"] = self.task.get_task_obs(self)
@@ -313,7 +349,7 @@ class iGibsonEnv(BaseEnv):
         :param collision_links: original collisions, a list of collisions
         :return: filtered collisions
         """
-        # TODO: Improve this to accept multi-body robots.
+        # Improve this to accept multi-body robots.
         new_collision_links = []
         for item in collision_links:
             # ignore collision with body b
@@ -351,6 +387,7 @@ class iGibsonEnv(BaseEnv):
         :return: info: info dictionary with any useful information
         """
         self.current_step += 1
+        self.action = action
         if action is not None:
             self.robots[0].apply_action(action)
         collision_links = self.run_simulation()
@@ -359,6 +396,7 @@ class iGibsonEnv(BaseEnv):
 
         state = self.get_state()
         info = {}
+        info = self.task.get_info(self, collision_links, action, info)
         reward, info = self.task.get_reward(self, collision_links, action, info)
         done, info = self.task.get_termination(self, collision_links, action, info)
         self.task.step(self)
@@ -412,7 +450,7 @@ class iGibsonEnv(BaseEnv):
         # in case the surface is not perfect smooth (has bumps)
         obj.set_position([pos[0], pos[1], stable_z + offset])
 
-    def test_valid_position(self, obj, pos, orn=None, ignore_self_collision=False):
+    def test_valid_position(self, obj, pos, orn=None, ignore_self_collision=False, offset=None):
         """
         Test if the robot or the object can be placed with no collision.
 
@@ -424,7 +462,10 @@ class iGibsonEnv(BaseEnv):
         """
         is_robot = isinstance(obj, BaseRobot)
 
-        self.set_pos_orn_with_z_offset(obj, pos, orn)
+        if offset is None:
+            self.set_pos_orn_with_z_offset(obj, pos, orn)
+        else:
+            self.set_pos_orn_with_z_offset(obj, pos, orn, offset)
 
         if is_robot:
             obj.reset()
@@ -462,9 +503,6 @@ class iGibsonEnv(BaseEnv):
         if not land_success:
             log.warning("Object failed to land.")
 
-        if is_robot:
-            obj.reset()
-            obj.keep_still()
 
     def reset_variables(self):
         """
@@ -497,10 +535,65 @@ class iGibsonEnv(BaseEnv):
         self.robots[0].set_position([100.0, 100.0, 100.0])
         self.task.reset(self)
         self.simulator.sync(force_sync=True)
+        self.action = np.zeros_like(self.action_space.sample())
+        self.step(self.action) # This helps with the joint values...
         state = self.get_state()
         self.reset_variables()
-
         return state
+
+    # For better visualization
+    def plot_prediction_net(self, agent, cfg, step=0, device="cuda", anti=False, SHOW=False):
+        import torch
+        NUM = 51  # LIMIT+1
+        assert agent.domain == "igibson"
+        x = np.linspace(-2, 2, num=NUM)
+        y = np.linspace(-4, 0, num=NUM)
+
+        x_list = []
+        y_list = []
+        z_list = []
+        xlabel_list = []
+        skill_pred_list = [[], [], [], []]
+
+        # Just for getting the chair predictions (one chair only)
+        for i in range(NUM):
+            for j in range(NUM):
+                test_obs = torch.zeros(10, device=device, dtype=torch.float32)
+                test_obs[3] = x[i]
+                test_obs[4] = y[j]
+
+                assert not anti
+                predicted_z = torch.softmax(agent.diayn(None, torch.tensor(test_obs, device=device)).
+                                            reshape(cfg.agent.skill_channel, -1),
+                                            dim=-1)
+                x_list.append(x[i])
+                y_list.append(y[j])
+                xlabel_list.append(predicted_z[1].argmax().item())
+
+                for idx, l in enumerate(skill_pred_list):
+                    l.append(predicted_z[1][idx].item())
+
+
+        x_list = np.array(x_list)
+        y_list = np.array(y_list)
+        xlabel_list = np.array(xlabel_list)
+
+        import matplotlib.cm as cm
+        from matplotlib.colors import LogNorm
+        for idx, l in enumerate(skill_pred_list):
+            plt.clf()
+            plt.imshow(np.array(l).reshape(NUM, NUM), extent=(np.amin(x_list), np.amax(x_list), np.amin(y_list), np.amax(y_list)),
+                       cmap=cm.hot, norm=LogNorm())
+            plt.colorbar()
+            plt.savefig(f"skill_{idx}")
+
+        plt.clf()
+        # FOR BALL positions
+        plt.scatter(x_list,
+                    y_list, c=xlabel_list)
+        # plt.show()
+        plt.savefig("overall")
+
 
 
 if __name__ == "__main__":
